@@ -1,6 +1,6 @@
 ---
 name: generate-dialog
-description: Generate a Japanese dialog, narration, and combined listening-practice audio using the local jpn-lt CLI. Use when preparing a dialog JSON spec and running `uv run jpn-lt dialog_audio`.
+description: Generate the configuration detailing a Japanese dialog, narration, and questions for use as a listening comprehension and transcription exercise.
 ---
 
 # Generate Dialog Audio
@@ -12,10 +12,13 @@ Create a JSON file detailing a dialog with sufficient information to create a li
 The specification is a JSON object with:
 
 - `voices`: object mapping each speaker name used in `dialog` to an ElevenLabs voice ID.
-- `dialog`: ordered array of two-element arrays. Each entry is `[speaker_name, spoken_text]`. The speaker name must exist in `voices`.
+- `dialog`: ordered array of maps. Each entry defines a `speaker` (mapping to a voice from the `voices` map), and a `segments` list. The `segments` specifies the text that
+    is used to generate audio for that speaker's turn. A separate audio file will be created for each entry in the `segments` list for use in transcription exercises. For this
+    reason, each entry should be as semantically coherent as possible, but not too long. Punctuation such as commas and periods should generally be segment final. If the entries
+    are still too long, split according to clause boundaries as best you can.
 - `narration`: object with `voice_id`, `context`, and `question`. The narration voice ID is used to generate the context and question audio. Note that the context and the question are stitched together in the final `full.mp3` output, with a pause between them, so the question should *not* be included in the context text.
 - `audio_effects`: optional object passed to the ElevenLabs dialog generation request. This can be used to specify the `environment_id` and `background_noise_id` for the dialog audio.
-- Other properties, such as `answer` and `alt_answers`, may be included in the JSON and are preserved in the saved `dialog.json`, but are not used by audio generation.
+- `qna` defines a list of mapping entries. Each entry should define the `question`, the correct `answer` and three `incorrect_answers`. Questions can be categorized as "gist", "detail", and "inference". A "gist" question tests basic comprehension of the dialog, a "detail" question tests if the listener caught key information, and "inference" tests information that can be understood from the dialog but is not stated directly. The "inference" type questions may focus on indirect or changed information, or may even quiz the user on conclusions that can be made based on grammatical aspects (e.g. the relative social standing of the dialog participants). You should create at least one each of the "gist" and "detail" questions even for a short dialog, and generally you should create at least 5 or 6 questions total.
 
 Example:
 
@@ -26,21 +29,26 @@ Example:
 		"Ren": "ELEVENLABS_VOICE_ID_2"
 	},
 	"dialog": [
-		["Haruno", "いらっしゃいませ。何か御用でしょうか。"],
-		["Ren", "シャツを買いたいんですが。"]
+		{"speaker": "Haruno", 
+		 "segments": ["[bright]いらっしゃいませ。", "何か御用でしょうか。"]},
+		{"speaker": "Ren",
+		 "segments": ["[timidly]シャツを買いたいんですが。"]}
 	],
 	"narration": {
 		"voice_id": "ELEVENLABS_NARRATION_VOICE_ID",
 		"context": "男の人と女の人が話しています。",
-		"question": "何を買いたいですか。",
-		"answer": "シャツ",
-		"incorrect_answers": ["ズボン", "靴", "帽子"]
 	},
+	"qna":[
+			{
+			"question": "何を買いたいですか。",
+			"answer": "シャツ",
+			"incorrect_answers": ["ズボン", "靴", "帽子"]
+		}
+	],
 	"audio_effects": {
     "environment_id": "ELEVENLABS_ENVIRONMENT_ID",
     "background_noise_id": "ELEVENLABS_BACKGROUND_NOISE_ID"
   }
-
 }
 ```
 
@@ -48,6 +56,10 @@ Example:
 
 The voices, environments, and background noises are all specified by their ElevenLabs IDs. If the ElevenLabs connector is configured, you should be able to use those APIs to
 get appropriate IDs. If that connector is not configured, you can find these IDs in the ElevenLabs Studio web interface. The voice ID is found in the URL when you select a voice, for example `https://beta.elevenlabs.io/voice/<VOICE_ID>`. The environment and background noise IDs are found in the URL when you select an environment or background noise, for example `https://beta.elevenlabs.io/environment/<ENVIRONMENT_ID>`.
+
+### Style markup
+
+ElevenLabs supports the use of square brackets to guide the styling of a given text. You may use this if it helps to indicate something that is otherwise not clear from the dialog, but it is not required.
 
 ## Difficulty levels
 
@@ -72,3 +84,7 @@ As shorthand, the user may indicate that they are studying for a particular leve
 - N1
 		- (N1 Questions)[https://www.jlpt.jp/samples/sample2018/pdf/N1L.pdf]
 		- (N1 Scripts)[https://www.jlpt.jp/samples/sample2018/pdf/N1script.pdf]
+
+## Upon Generation
+
+You should expect that the user requesting the dialog is the one who will be tested by the dialog. Do not describe the contents or attributes of the dialog unless specifically asked. Summaries of the dialog can easily spoil the test, giving the listener information that they should have to pick up *during* the exercise.

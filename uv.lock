@@ -292,6 +292,7 @@ source = { editable = "." }
 dependencies = [
     { name = "audioop-lts" },
     { name = "elevenlabs" },
+    { name = "pydantic" },
     { name = "pydub" },
     { name = "python-dotenv" },
 ]
@@ -305,6 +306,7 @@ dev = [
 requires-dist = [
     { name = "audioop-lts", specifier = ">=0.2.2" },
     { name = "elevenlabs", specifier = ">=2.78.0" },
+    { name = "pydantic", specifier = ">=2.14.3" },
     { name = "pydub", specifier = ">=0.25.1" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
     { name = "python-dotenv", specifier = ">=1.2.4" },
