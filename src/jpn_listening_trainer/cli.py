@@ -1,16 +1,34 @@
 from argparse import ArgumentParser
 
 from jpn_listening_trainer.dialog_audio import generate_dialog_audio, split_dialog_audio
+from jpn_listening_trainer.audio_effects import get_catalog
 from jpn_listening_trainer.quiz import generate_quiz_html
+from jpn_listening_trainer.quiz_server import serve_quizzes
+from jpn_listening_trainer.transcribe import generate_transcription_html
 
 def run_generate_dialog_audio(args):
-    generate_dialog_audio(args.dialog, args.library)
+    generate_dialog_audio(args.dialog, args.library, args.mode == "dialog")
 
 def run_split_dialog_audio(args):
-    split_dialog_audio(args.dialog, args.timing, args.audio, args.output)
+    split_dialog_audio(args.dialog, args.timing, args.audio, args.output, args.turn_id)
+
+def run_get_effects_catalog(args):
+    get_catalog(args.output)
+
+def run_serve(args):
+    serve_quizzes(args.directory, args.port, open_browser=not args.no_open)
+
+def run_generate_transcription(args):
+    generate_transcription_html(args.dialog, args.output)
 
 def run_generate_quiz(args):
-    generate_quiz_html(args.dialog, args.audio, args.output, embed_audio=not args.link_audio)
+    generate_quiz_html(
+        args.dialog,
+        args.audio,
+        args.output,
+        embed_audio=not args.link_audio,
+        single_play=not args.multi_play,
+    )
 
 def main():
     parser = ArgumentParser(description="Japanese Listening Trainer CLI")
@@ -27,6 +45,10 @@ def main():
         "-l", "--library",
         help="Path to the library to use for caching audio files",
         required=True,
+    )
+    dialog_audio.add_argument(
+        "--mode", choices=["dialog", "turns"], default="dialog",
+        help="Generate the audio as a single dialog or turn-by-turn"
     )
     dialog_audio.set_defaults(func=run_generate_dialog_audio)
 
@@ -47,7 +69,15 @@ def main():
         "-o", "--output",
         help="Path to the output directory"
     )
+    split_dialog.add_argument(
+        '--turn-id', type=int,
+        help='Turn index to split'
+    )
     split_dialog.set_defaults(func=run_split_dialog_audio)
+
+    effects_catalog = subparsers.add_parser('catalog', help='List out audio effects catalog')
+    effects_catalog.add_argument('-o', '--output', help='Path to the output JSON file where the catalog will be written')
+    effects_catalog.set_defaults(func=run_get_effects_catalog)
 
     quiz = subparsers.add_parser('quiz', help='Generate an HTML quiz page for a dialog')
     quiz.add_argument(
@@ -70,7 +100,52 @@ def main():
         action="store_true",
         help="Reference the audio file by relative path instead of embedding it in the HTML",
     )
+    quiz.add_argument(
+        "--multi-play",
+        action="store_true",
+        help="Allow the audio to be replayed and seeked freely "
+             "(default: it can be played only once, with pause but no rewinding)",
+    )
     quiz.set_defaults(func=run_generate_quiz)
+
+    transcribe = subparsers.add_parser(
+        'transcribe',
+        help='Generate an HTML transcription page from a dialog\'s segment audio',
+    )
+    transcribe.add_argument(
+        "-d", "--dialog",
+        help="Dialog folder (or its dialog.json) that has been through split_dialog",
+        required=True,
+    )
+    transcribe.add_argument(
+        "-o", "--output",
+        help="Path to the HTML file to write (default: transcribe.html in the dialog folder)",
+    )
+    transcribe.set_defaults(func=run_generate_transcription)
+
+    serve = subparsers.add_parser(
+        'serve',
+        help='Serve quiz/transcription pages locally so results are saved next to each HTML file',
+    )
+    serve.add_argument(
+        "-d", "--directory",
+        default=".",
+        help="Dialog folder to serve, or a specific quiz .html file in it (default: current "
+             "directory). Opens quiz.html if present, else the folder's only .html file, "
+             "else a file listing",
+    )
+    serve.add_argument(
+        "--no-open",
+        action="store_true",
+        help="Don't open the quiz in a browser automatically",
+    )
+    serve.add_argument(
+        "-p", "--port",
+        type=int,
+        default=8000,
+        help="Port to listen on (default: 8000; a free port is used if it's taken)",
+    )
+    serve.set_defaults(func=run_serve)
 
     args = parser.parse_args()
     args.func(args)
