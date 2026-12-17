@@ -1,3 +1,5 @@
+import json
+import sys
 from argparse import ArgumentParser
 
 from jpn_listening_trainer.dialog_audio import generate_dialog_audio, split_dialog_audio
@@ -5,6 +7,7 @@ from jpn_listening_trainer.audio_effects import get_catalog
 from jpn_listening_trainer.quiz import generate_quiz_html
 from jpn_listening_trainer.quiz_server import serve_quizzes
 from jpn_listening_trainer.transcribe import generate_transcription_html
+from jpn_listening_trainer.voice_volume import DEFAULT_CACHE, check_voice_volumes
 
 def run_generate_dialog_audio(args):
     generate_dialog_audio(args.dialog, args.library, args.mode == "dialog")
@@ -14,6 +17,17 @@ def run_split_dialog_audio(args):
 
 def run_get_effects_catalog(args):
     get_catalog(args.output)
+
+def run_voice_volume(args):
+    results = check_voice_volumes(args.voice_id, args.cache, args.refresh)
+    # The sample text and model only matter for invalidating the cache
+    for result in results.values():
+        result.pop("text", None)
+        result.pop("model_id", None)
+    # Plain ASCII JSON, so it survives a redirected Windows console
+    print(json.dumps(results, indent=2))
+    if any("error" in result for result in results.values()):
+        sys.exit(1)
 
 def run_serve(args):
     serve_quizzes(args.directory, args.port, open_browser=not args.no_open)
@@ -85,6 +99,23 @@ def main():
     effects_catalog = subparsers.add_parser('catalog', help='List out audio effects catalog')
     effects_catalog.add_argument('-o', '--output', help='Path to the output JSON file where the catalog will be written')
     effects_catalog.set_defaults(func=run_get_effects_catalog)
+
+    voice_volume = subparsers.add_parser(
+        'voice_volume',
+        help='Measure the volume of ElevenLabs voices (results are cached for a week)',
+    )
+    voice_volume.add_argument("voice_id", nargs="+", help="ElevenLabs voice ID(s) to check")
+    voice_volume.add_argument(
+        "-c", "--cache",
+        default=DEFAULT_CACHE,
+        help=f"Path to the cache file (default: {DEFAULT_CACHE.as_posix()})",
+    )
+    voice_volume.add_argument(
+        "--refresh",
+        action="store_true",
+        help="Measure again even if there is a recent cached value",
+    )
+    voice_volume.set_defaults(func=run_voice_volume)
 
     quiz = subparsers.add_parser('quiz', help='Generate an HTML quiz page for a dialog')
     quiz.add_argument(
