@@ -7,8 +7,6 @@ description: Measure how loud ElevenLabs voices are using the local jpn-lt CLI, 
 
 Some ElevenLabs voices are much quieter than others, which makes a dialog harder to listen to than it needs to be. Check the volume of candidate voices before putting them in a dialog.
 
-Run the command from the repository root. Sync the environment first with `uv sync` if `uv run jpn-lt` fails to import, and set `ELEVENLABS_API_KEY` in the repository's `.env` file.
-
 ## Check the voices
 
 Pass every voice ID you are considering, including the narrator:
