@@ -5,7 +5,7 @@ description: Generate Japanese dialog, narration, and combined listening-practic
 
 # Generate Dialog Audio
 
-Run the command from the repository root. Ensure the project environment is synced first with `uv sync`, and set `ELEVENLABS_API_KEY` in the repository's `.env` file.
+Run the command from the repository root. Ensure the project environment is synced first with `uv sync`, and set `ELEVENLABS_API_KEY` in the repository's `.env` file. The key needs the Forced Alignment permission, which is used to split the dialog into segments; if a forced alignment warning is printed, tell the user that the segment audio may be cut imprecisely.
 
 ```bash
 uv run jpn-lt dialog_audio --dialog test_dialog1.json --library path/to/library

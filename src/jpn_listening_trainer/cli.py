@@ -30,6 +30,13 @@ def run_generate_quiz(args):
         single_play=not args.multi_play,
     )
 
+def run_force_align(args):
+    import sys
+    from jpn_listening_trainer.forced_alignment import force_align_dialog
+    # The comparison includes Japanese text, which a redirected Windows console can't encode
+    sys.stdout.reconfigure(encoding="utf-8")
+    force_align_dialog(args.dialog, args.timing, args.audio, args.output, args.turn_id, args.reuse, args.padding)
+
 def main():
     parser = ArgumentParser(description="Japanese Listening Trainer CLI")
 
@@ -146,6 +153,43 @@ def main():
         help="Port to listen on (default: 8000; a free port is used if it's taken)",
     )
     serve.set_defaults(func=run_serve)
+
+    force_align = subparsers.add_parser(
+        'force_align',
+        help='Compare the forced alignment used for splitting with the original generation timings '
+             '(existing files are not changed)',
+    )
+    force_align.add_argument(
+        "-d", "--dialog",
+        help="Path to the dialog JSON file",
+        required=True,
+    )
+    force_align.add_argument(
+        "-t", "--timing",
+        help="Path to the timing file (default: dialog_timing.json next to the dialog)",
+    )
+    force_align.add_argument(
+        "-a", "--audio",
+        help="Path to the audio file (default: dialog.mp3 next to the dialog)",
+    )
+    force_align.add_argument(
+        "-o", "--output",
+        help="Path to the output directory (default: forced_alignment next to the dialog)",
+    )
+    force_align.add_argument(
+        "--turn-id", type=int,
+        help="Only output this turn (required if the timing and audio are for a single turn)",
+    )
+    force_align.add_argument(
+        "--reuse", action="store_true",
+        help="Reuse the API response saved in the output directory by a previous run",
+    )
+    force_align.add_argument(
+        "--padding", type=int, default=150,
+        help="Milliseconds of audio to keep on each side of a segment, up to halfway to the next "
+             "one (default: 150)",
+    )
+    force_align.set_defaults(func=run_force_align)
 
     args = parser.parse_args()
     args.func(args)

@@ -1,16 +1,26 @@
 import json
 
 import os
-import re
 import base64
+import sys
 from datetime import datetime
 from pathlib import Path, PurePath
 from typing import List, Tuple
+import httpx
 from elevenlabs.client import ElevenLabs
+from elevenlabs.core.api_error import ApiError
 from dotenv import load_dotenv
 from pydub import AudioSegment
 from pydub.silence import detect_leading_silence
    
+from jpn_listening_trainer.forced_alignment import (
+    PADDING_MS,
+    apply_alignment,
+    clip_ranges,
+    get_segments,
+    request_alignment,
+    spoken_text,
+)
 from jpn_listening_trainer.models import Exercise
 from jpn_listening_trainer.quiz import generate_quiz_html
 from jpn_listening_trainer.transcribe import generate_transcription_html
@@ -257,6 +267,11 @@ def generate_dialog_audio(dialog_file_path: str, library_path: str, as_dialog: b
 
 
 def split_dialog_audio(dialog_file, dialog_timings_file, dialog_audio_file, output, turn_id=None):
+    """Write the audio of each segment, and record the files and normalized text in the dialog file.
+
+    Segments are located with forced alignment. If that fails, the (less accurate) timings from
+    the generation are used so that audio which has already been paid for remains usable.
+    """
     with open(dialog_file, encoding='utf-8') as f:
         exercise = Exercise.model_validate_json(f.read())
     with open(dialog_timings_file, encoding='utf-8') as f:
@@ -264,78 +279,41 @@ def split_dialog_audio(dialog_file, dialog_timings_file, dialog_audio_file, outp
 
     output_dir = Path(output)
     output_dir.mkdir(parents=True, exist_ok=True)
-
     dialog_audio = AudioSegment.from_file(dialog_audio_file)
-    # turns = zip(exercise.dialog, timings_json['voice_segments'])
-    char_start_times = timings_json['alignment']["character_start_times_seconds"]
-    char_end_times = timings_json['alignment']["character_end_times_seconds"]
-    client = ElevenLabs(api_key=os.environ["ELEVENLABS_API_KEY"])
-    segment_start = 0
-    for turn_counter, turn in enumerate(exercise.dialog):
-        if turn_id is not None and turn_counter != turn_id:
-            # if we're doing a single turn, then skip over the other turns in the dialog
-            continue
-        turn.normalized_segments = []
-        turn.audio_segments = []
-        # turn.asr_segments = []
-        if 'voice_segments' in timings_json:
-            start_char_index = timings_json["voice_segments"][turn_counter]["character_start_index"]
+
+    # The whole audio gets aligned, so this needs every segment in it even if we only want one turn
+    segments = get_segments(exercise, timings_json, None if 'voice_segments' in timings_json else turn_id)
+    ranges = {(s.turn, s.segment): (s.tts_start, s.tts_end) for s in segments}
+    if any(spoken_text(s.text) for s in segments):
+        try:
+            apply_alignment(segments, request_alignment(dialog_audio_file, segments)['characters'])
+        except (ApiError, httpx.HTTPError, ValueError) as e:
+            print(
+                f'WARNING: forced alignment failed for {dialog_audio_file}, so its segments were split '
+                f'using the less accurate generation timings. Run split_dialog to try again.\n{e}',
+                file=sys.stderr,
+            )
         else:
-            start_char_index = 0
-        for turn_seg_index, turn_text in enumerate(turn.segments):
-            
-            file_name = f"{turn_counter:03d}_{turn_seg_index:03d}.mp3"
-            end_char_index = start_char_index + len(turn_text) - 1 
-            start_s = char_start_times[start_char_index]
-            try:
-                end_s = char_end_times[end_char_index]
-            except IndexError:
-                end_s = char_end_times[-1]
-            
-            normalized_text, segment_start = get_normalized_text(timings_json["normalized_alignment"], start_s, end_s, hint=segment_start)
-            turn.normalized_segments.append(normalized_text)
-            # print(f'turn: {turn_text}')
-            # print(f'norm: {normalized_text}')
-            # print('--------')
-            start_ms = start_s * 1000
-            end_ms = end_s * 1000
+            aligned = [s for s in segments if s.aligned_start is not None]
+            clips = clip_ranges(aligned, len(dialog_audio) / 1000, PADDING_MS / 1000)
+            ranges.update({(s.turn, s.segment): clip for s, clip in zip(aligned, clips)})
 
-            turn_seg_audio = dialog_audio[start_ms:end_ms]
-            turn_seg_audio_path = Path(output_dir, file_name)
-            turn_seg_audio.export(turn_seg_audio_path, format='mp3')
-            turn.audio_segments.append(turn_seg_audio_path.relative_to(output_dir.parent).as_posix())
-
-            # turn.asr_segments.append(asr_text)
-            start_char_index = end_char_index + 1
+    if turn_id is not None:
+        segments = [s for s in segments if s.turn == turn_id]
+    for turn_index in {s.turn for s in segments}:
+        exercise.dialog[turn_index].normalized_segments = []
+        exercise.dialog[turn_index].audio_segments = []
+    for s in segments:
+        start, end = ranges[s.turn, s.segment]
+        segment_path = Path(output_dir, f"{s.turn:03d}_{s.segment:03d}.mp3")
+        dialog_audio[round(start * 1000):round(end * 1000)].export(segment_path, format='mp3')
+        turn = exercise.dialog[s.turn]
+        turn.normalized_segments.append(s.text)
+        turn.audio_segments.append(segment_path.relative_to(output_dir.parent).as_posix())
 
     # write the new dialog file with the normalized segments provided
     # as well as the paths to the audio segments
-    
     Path(dialog_file).write_text(
         exercise.model_dump_json(indent=2),
         encoding="utf-8",
     )
-
-def get_normalized_text(alignment_info, start_s, end_s, hint=0):
-    start_index = None
-    end_index = None
-    for i, start_time in enumerate(alignment_info['character_start_times_seconds'][hint:], start=hint):
-        if start_time >= start_s:
-             start_index = i
-            #  print(f'start: {start_s} -- {start_time}')
-             break
-
-    for j, end_time in enumerate(alignment_info['character_end_times_seconds'][i:], start=i):
-        if end_time > end_s:
-            end_index = j
-            # print(f'end: {end_s} -- {end_time}')
-            break
-    
-
-    if end_index is None:
-        text = ''.join(alignment_info['characters'][start_index:])
-    else:
-        text = ''.join(alignment_info['characters'][start_index:end_index])
-    return text, end_index
-
-
