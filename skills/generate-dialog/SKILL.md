@@ -57,6 +57,8 @@ Example:
 The voices, environments, and background noises are all specified by their ElevenLabs IDs. If the ElevenLabs connector is configured, you should be able to use those APIs to
 get appropriate IDs. If that connector is not configured, you can find these IDs in the ElevenLabs Studio web interface. The voice ID is found in the URL when you select a voice, for example `https://beta.elevenlabs.io/voice/<VOICE_ID>`. The environment and background noise IDs are found in the URL when you select an environment or background noise, for example `https://beta.elevenlabs.io/environment/<ENVIRONMENT_ID>`.
 
+Voices differ a lot in volume. Before settling on them, check them with the `check-voice-volume` skill (`uv run jpn-lt voice_volume <VOICE_ID> [<VOICE_ID> ...]`) and pick voices with similar volumes.
+
 ### Style markup
 
 ElevenLabs supports the use of square brackets to guide the styling of a given text. You may use this if it helps to indicate something that is otherwise not clear from the dialog, but it is not required.
