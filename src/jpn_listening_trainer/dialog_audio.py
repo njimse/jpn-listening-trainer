@@ -22,6 +22,7 @@ from jpn_listening_trainer.forced_alignment import (
     spoken_text,
 )
 from jpn_listening_trainer.models import Exercise
+from jpn_listening_trainer.mora_timing import time_morae
 from jpn_listening_trainer.quiz import generate_quiz_html
 from jpn_listening_trainer.transcribe import generate_transcription_html
 
@@ -266,6 +267,21 @@ def generate_dialog_audio(dialog_file_path: str, library_path: str, as_dialog: b
     print(output_dir)
 
 
+def _clip_mora_timings(turn, segment, clip_start):
+    """Time the morae of a segment's reading, in ms from the start of its clip."""
+    if segment.aligned_start is None or len(turn.readings) != len(turn.segments):
+        return None
+    timings = time_morae(turn.readings[segment.segment], segment.characters)
+    if timings is None:
+        print(
+            f'WARNING: the reading of turn {segment.turn} segment {segment.segment} does not match its '
+            'text, so there will be no play counts for its kana.',
+            file=sys.stderr,
+        )
+        return None
+    return [(round((start - clip_start) * 1000), round((end - clip_start) * 1000)) for start, end in timings]
+
+
 def split_dialog_audio(dialog_file, dialog_timings_file, dialog_audio_file, output, turn_id=None):
     """Write the audio of each segment, and record the files and normalized text in the dialog file.
 
@@ -303,6 +319,7 @@ def split_dialog_audio(dialog_file, dialog_timings_file, dialog_audio_file, outp
     for turn_index in {s.turn for s in segments}:
         exercise.dialog[turn_index].normalized_segments = []
         exercise.dialog[turn_index].audio_segments = []
+        exercise.dialog[turn_index].mora_timings = []
     for s in segments:
         start, end = ranges[s.turn, s.segment]
         segment_path = Path(output_dir, f"{s.turn:03d}_{s.segment:03d}.mp3")
@@ -310,6 +327,7 @@ def split_dialog_audio(dialog_file, dialog_timings_file, dialog_audio_file, outp
         turn = exercise.dialog[s.turn]
         turn.normalized_segments.append(s.text)
         turn.audio_segments.append(segment_path.relative_to(output_dir.parent).as_posix())
+        turn.mora_timings.append(_clip_mora_timings(turn, s, start))
 
     # write the new dialog file with the normalized segments provided
     # as well as the paths to the audio segments

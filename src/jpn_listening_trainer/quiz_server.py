@@ -3,6 +3,7 @@
 * ``POST /api/results?page=<path>`` saves a page's results next to it: results for
   ``<dir>/foo.html`` are written to ``<dir>/foo.results/foo_<timestamp>.json``.
 * ``POST /api/align`` aligns a transcription against its segment's reading mora by mora.
+* ``POST /api/play_counts`` counts the plays that were needed for each kana of a transcription.
 """
 
 import json
@@ -32,7 +33,8 @@ class _QuizHTTPServer(ThreadingHTTPServer):
 
 RESULTS_ENDPOINT = "/api/results"
 ALIGN_ENDPOINT = "/api/align"
-MAX_BODY_BYTES = 1_000_000
+PLAY_COUNTS_ENDPOINT = "/api/play_counts"
+MAX_BODY_BYTES = 20_000_000  # transcription results include every edit
 
 _TAG_RE = re.compile(r"\[[^\]]*\]")
 _align_lock = threading.Lock()  # the Sudachi tokenizer is shared between request threads
@@ -100,6 +102,8 @@ class QuizRequestHandler(SimpleHTTPRequestHandler):
             self._save_results(url)
         elif url.path == ALIGN_ENDPOINT:
             self._align()
+        elif url.path == PLAY_COUNTS_ENDPOINT:
+            self._count_plays()
         else:
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
 
@@ -137,6 +141,26 @@ class QuizRequestHandler(SimpleHTTPRequestHandler):
         except Exception as e:  # report analysis failures to the page instead of dropping the connection
             self.log_error("alignment failed: %r", e)
             self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"alignment failed: {e}"})
+            return
+        self._send_json(HTTPStatus.OK, result)
+
+    def _count_plays(self):
+        body = self._read_json_object()
+        if body is None:
+            return
+        # Imported lazily for the same reason as in align_transcription
+        from jpn_listening_trainer.play_counts import count_plays
+
+        try:
+            result = count_plays(
+                body["reading"], body["transcription"], body["log"], body["plays"], body.get("mora_timings"),
+            )
+        except (KeyError, TypeError, ValueError) as e:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": f"invalid play log: {e!r}"})
+            return
+        except Exception as e:
+            self.log_error("counting plays failed: %r", e)
+            self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"counting plays failed: {e}"})
             return
         self._send_json(HTTPStatus.OK, result)
 
