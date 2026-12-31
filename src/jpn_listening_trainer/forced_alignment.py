@@ -7,7 +7,7 @@ import json
 import os
 import re
 from bisect import bisect_left
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import List, Optional, Tuple
 
@@ -35,6 +35,8 @@ class SegmentTiming:
     # None when the segment has nothing to align (e.g. it is only an audio tag)
     aligned_start: Optional[float] = None
     aligned_end: Optional[float] = None
+    # The timed characters of the forced alignment
+    characters: List[dict] = field(default_factory=list)
 
 
 def get_segments(exercise: Exercise, timings: dict, turn_id: Optional[int] = None) -> List[SegmentTiming]:
@@ -104,7 +106,8 @@ def apply_alignment(segments: List[SegmentTiming], characters: List[dict]) -> No
     position = 0
     for segment in segments:
         length = sum(1 for c in spoken_text(segment.text) if c.strip())
-        voiced = [c for c in aligned[position:position + length] if c['text'].isalnum()]
+        segment.characters = aligned[position:position + length]
+        voiced = [c for c in segment.characters if c['text'].isalnum()]
         if voiced:
             segment.aligned_start = voiced[0]['start']
             segment.aligned_end = voiced[-1]['end']
@@ -194,7 +197,11 @@ def force_align_dialog(dialog_file, timing_file=None, audio_file=None, output=No
     if turn_id is not None:
         segments = [s for s in segments if s.turn == turn_id]
     (output_dir / 'comparison.json').write_text(
-        json.dumps([asdict(s) for s in segments], ensure_ascii=False, indent=2), encoding='utf-8',
+        json.dumps(
+            [{k: v for k, v in asdict(s).items() if k != 'characters'} for s in segments],
+            ensure_ascii=False, indent=2,
+        ),
+        encoding='utf-8',
     )
     print_comparison(segments)
     print(output_dir)

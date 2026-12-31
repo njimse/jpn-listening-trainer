@@ -136,3 +136,21 @@ def test_split_falls_back_to_generation_timings(dialog_files, monkeypatch, capsy
     assert text == [['[sigh]'], ['はい。', 'いえ。']]
     assert lengths == [pytest.approx(x, abs=60) for x in (600, 300, 300)]
     assert 'WARNING' in capsys.readouterr().err
+
+
+def test_split_saves_mora_timings_relative_to_the_clip(dialog_files, monkeypatch, capsys):
+    dialog = dialog_files[0]
+    exercise = Exercise.model_validate_json(dialog.read_text(encoding='utf-8'))
+    exercise.dialog[0].readings = ['']
+    exercise.dialog[1].readings = ['はい', 'うん']  # the second one is wrong
+    dialog.write_text(exercise.model_dump_json(), encoding='utf-8')
+    characters = [
+        {'text': c, 'start': start, 'end': start + 0.2}
+        for c, start in zip('はい。いえ。', [1.0, 1.2, 1.4, 2.0, 2.2, 2.4])
+    ]
+    monkeypatch.setattr(dialog_audio, 'request_alignment', lambda *_: {'characters': characters})
+    dialog_audio.split_dialog_audio(*dialog_files)
+    turns = Exercise.model_validate_json(dialog.read_text(encoding='utf-8')).dialog
+    assert turns[0].mora_timings == [None]
+    assert turns[1].mora_timings == [[(150, 350), (350, 550)], None]
+    assert 'does not match its text' in capsys.readouterr().err

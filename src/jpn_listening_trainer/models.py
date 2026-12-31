@@ -7,6 +7,9 @@ class Turn(BaseModel):
     normalized_segments: Optional[List[str]] = []
     audio_segments: Optional[List[str]] = []
     readings: List[str]
+    # For each segment, the start and end (ms, in the segment's audio) of each mora of its reading.
+    # None where that isn't known.
+    mora_timings: Optional[List[Optional[List[Tuple[int, int]]]]] = None
 
 class Narration(BaseModel):
     voice_id: str

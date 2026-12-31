@@ -50,6 +50,7 @@ def generate_transcription_html(dialog: str, output_file: str | None = None):
                 "text": text,
                 "normalized_text": norm,
                 "reading": reading,
+                "mora_timings": turn.mora_timings[si] if turn.mora_timings else None,
                 "src": audio_data_uri(audio_file),
             })
 
@@ -217,6 +218,7 @@ function freshState() {
     playback_rate: 1,
     segments: DATA.segments.map(() => ({
       transcription: "", locked: false, locked_at: null, grade: null, plays: [], alignment: null,
+      log: [], play_counts: null,
     })),
   };
 }
@@ -225,61 +227,116 @@ try {
   const saved = JSON.parse(localStorage.getItem(STORE_KEY));
   if (saved && saved.segments?.length === DATA.segments.length) state = saved;
 } catch {}
+// Progress from before there was a log: a segment that was already started can't have a complete one.
+for (const s of state.segments) {
+  if (s.log === undefined) s.log = s.transcription || s.plays.length || s.locked ? null : [];
+}
 function persist() {
   try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); } catch {}
   updateProgress();
 }
 
+// ---------- transcription logging ----------
+// Everything that happens in a segment until it's locked, in order: each start of the audio with the
+// transcription at that time, and each edit. play_counts.py describes and uses this.
+const recorders = [];  // per segment: tells which play is open, and can split it
+function logEvent(idx, event) {
+  const st = state.segments[idx];
+  if (st.log && !st.locked) st.log.push({ ...event, t: Date.now() - Date.parse(state.started_at) });
+}
+// Set the transcription, logging the change. `caret` is where the cursor ended up, which tells apart
+// edits next to the same kana. Leave it out for changes that weren't made at the cursor.
+function setTranscription(idx, next, caret) {
+  const st = state.segments[idx];
+  const prev = st.transcription;
+  if (next === prev) return;
+  const shorter = Math.min(prev.length, next.length);
+  let tail = caret === undefined ? -1 : next.length - caret;
+  let head = 0;
+  if (tail >= 0 && tail <= shorter && prev.endsWith(next.slice(next.length - tail))) {
+    while (head < shorter - tail && prev[head] === next[head]) head++;
+  } else {
+    tail = 0;
+    while (head < shorter && prev[head] === next[head]) head++;
+    while (tail < shorter - head && prev[prev.length - 1 - tail] === next[next.length - 1 - tail]) tail++;
+  }
+  const playing = recorders[idx]?.playing();
+  logEvent(idx, {
+    type: "edit", pos: head,
+    removed: prev.slice(head, prev.length - tail), inserted: next.slice(head, next.length - tail),
+    play: playing?.seq ?? null, audio_ms: playing?.audio_ms ?? null,
+  });
+  st.transcription = next;
+}
+
 // ---------- playback logging ----------
 // Each play is logged as the span of the audio *file* that was heard: start_ms/end_ms are
 // positions in the segment's audio, not wall-clock times. A seek or speed change while playing
-// closes the current span and opens a new one.
+// closes the current span and opens a new one. `resumes` is the seq of the span that a span carries on
+// from, i.e. there was only a pause or speed change in between and no seek. Otherwise it's null.
 const players = [];
 function attachLogger(audio, idx, onChange) {
   const seg = state.segments[idx];
   let open = null;
   let lastPos = 0;
+  let resumable = null;  // seq of the span that playing now would carry on from
   let raf = null;
   const ms = (t) => Math.round(t * 1000);
   const tick = () => { lastPos = audio.currentTime; raf = requestAnimationFrame(tick); };
 
-  function begin(pos) {
-    open = { seq: ++state.play_seq, start_ms: ms(pos), rate: audio.playbackRate, after_lock: seg.locked };
+  function begin(pos, resumes = null) {
+    open = { seq: ++state.play_seq, resumes, start_ms: ms(pos), rate: audio.playbackRate, after_lock: seg.locked };
+    logEvent(idx, { type: "play", seq: open.seq, start_ms: open.start_ms, text: seg.transcription });
   }
+  // Returns what `resumes` should be if the next span carries on from this one
   function end(pos, reason) {
-    if (!open) return;
+    if (!open) return null;
     open.end_ms = ms(pos);
     open.reason = reason;
-    if (open.end_ms > open.start_ms) seg.plays.push(open);  // drop empty spans (e.g. restart-from-end)
-    else state.play_seq--;
+    const kept = open.end_ms > open.start_ms;  // drop empty spans (e.g. restart-from-end)
+    if (kept) seg.plays.push(open);
+    const next = kept ? open.seq : open.resumes;
     open = null;
     persist();
     onChange();
+    return next;
   }
 
   audio.addEventListener("play", () => {
     players.forEach(p => { if (p !== audio && !p.paused) p.pause(); });
     const atEnd = audio.ended || (audio.duration && audio.currentTime >= audio.duration - 0.01);
     lastPos = atEnd ? 0 : audio.currentTime;
-    begin(lastPos);
+    begin(lastPos, atEnd ? null : resumable);
     cancelAnimationFrame(raf);
     raf = requestAnimationFrame(tick);
   });
   audio.addEventListener("pause", () => {
     cancelAnimationFrame(raf);
-    end(audio.currentTime, audio.ended ? "ended" : "paused");
+    if (!open) return;
+    const next = end(audio.currentTime, audio.ended ? "ended" : "paused");
+    resumable = audio.ended ? null : next;
   });
   // rAF gives precise positions but is suspended in background tabs; timeupdate keeps lastPos
   // roughly current there, so a seek still closes the span near where it really stopped.
   audio.addEventListener("timeupdate", () => { if (!audio.seeking) lastPos = Math.max(lastPos, audio.currentTime); });
-  audio.addEventListener("seeking", () => { if (open) end(lastPos, "seek"); });
+  audio.addEventListener("seeking", () => { if (open) end(lastPos, "seek"); resumable = null; });
   audio.addEventListener("seeked", () => {
     lastPos = audio.currentTime;
     if (!audio.paused && !open) begin(audio.currentTime);
   });
   audio.addEventListener("ratechange", () => {
-    if (open && open.rate !== audio.playbackRate) { const p = audio.currentTime; end(p, "rate_change"); begin(p); }
+    if (open && open.rate !== audio.playbackRate) { const p = audio.currentTime; begin(p, end(p, "rate_change")); }
   });
+  recorders[idx] = {
+    playing: () => open && { seq: open.seq, audio_ms: ms(audio.currentTime) },
+    // Run `change` with the current play split around it
+    split(reason, change) {
+      const pos = open ? audio.currentTime : null;
+      const next = end(pos, reason);
+      change();
+      if (pos !== null) begin(pos, next);
+    },
+  };
 }
 
 function togglePlay(audio) {
@@ -323,7 +380,7 @@ function bindRomaji(input, idx, onChange) {
     }
     lastGood = input.value;
     warn.classList.add("hidden");
-    state.segments[idx].transcription = input.value;
+    setTranscription(idx, input.value, input.selectionStart ?? undefined);
     persist();
     onChange();
   });
@@ -331,7 +388,7 @@ function bindRomaji(input, idx, onChange) {
     const done = Romaji.convert(input.value, true);
     if (done !== input.value) {
       input.value = lastGood = done;
-      state.segments[idx].transcription = done;
+      setTranscription(idx, done);
       persist();
     }
   });
@@ -352,6 +409,28 @@ async function requestAlignment(idx) {
   if (!res.ok) throw new Error(body.error || res.statusText);
   st.alignment = body;
   persist();
+}
+
+// Plays needed for each kana (computed at /api/play_counts). This is only saved with the results.
+async function requestPlayCounts(idx) {
+  const st = state.segments[idx];
+  if (!st.log || !location.protocol.startsWith("http")) return;
+  try {
+    const res = await fetch("/api/play_counts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        reading: DATA.segments[idx].reading, mora_timings: DATA.segments[idx].mora_timings,
+        transcription: st.transcription, log: st.log, plays: st.plays,
+      }),
+    });
+    const body = await res.json();
+    if (!res.ok) throw new Error(body.error || res.statusText);
+    st.play_counts = body;
+    persist();
+  } catch (e) {
+    console.error(`No play counts for segment ${idx + 1}: ${e.message}`);  // saving tries again
+  }
 }
 
 // One line: the transcription, colored by how each block aligned. Missed morae are taken
@@ -462,13 +541,18 @@ function render() {
 
     const lock = () => {
       if (st.locked) return;
-      st.transcription = input.value = Romaji.convert(input.value, true);
-      st.locked = true;
-      st.locked_at = new Date().toISOString();
-      st.alignment = null;
+      input.value = Romaji.convert(input.value, true);
+      setTranscription(idx, input.value);
+      recorders[idx].split("lock", () => {
+        logEvent(idx, { type: "lock", text: st.transcription });
+        st.locked = true;
+        st.locked_at = new Date().toISOString();
+        st.alignment = null;
+      });
       persist();
       refresh();
       align();
+      requestPlayCounts(idx);
       document.querySelector(`#seg${idx + 1} input`)?.focus();
     };
     lockBtn.addEventListener("click", lock);
@@ -513,7 +597,10 @@ function buildResults() {
       locked_at: st.locked_at,
       grade: st.grade,
       alignment: st.alignment ?? null,
+      mora_timings: seg.mora_timings,
+      play_counts: st.play_counts ?? null,
       plays: st.plays,
+      log: st.log,
     };
   });
   const grades = { correct: 0, minor: 0, wrong: 0, ungraded: 0 };
@@ -524,7 +611,7 @@ function buildResults() {
   const refMorae = aligned.reduce((t, a) => t + a.reference_morae, 0);
   const errors = aligned.reduce((t, a) => t + a.errors, 0);
   return {
-    schema_version: 2,
+    schema_version: 3,
     kind: "transcription",
     dialog_id: DATA.dialog_id,
     dialog_file: DATA.dialog_file,
@@ -554,6 +641,7 @@ function buildResults() {
 
 async function save() {
   players.forEach(p => p.pause());  // close any open play span first
+  await Promise.all(state.segments.map((s, i) => s.locked && !s.play_counts ? requestPlayCounts(i) : null));
   const result = buildResults();
   const status = $("save-status");
   if (location.protocol.startsWith("http")) {
